@@ -5,9 +5,12 @@
 # Required functionality : the eight RDKit descriptors, routed by a local Qwen3-4B
 # Additional feature 1   : conversation memory (follow-ups, nicknames, history)
 # Additional feature 2   : four further chemistry tools served over MCP
+# Extra credit           : (a) the eight required RDKit calls also go through the MCP
+#                          server; (b) replies mimic the user's tone
 #
-# GENERATED from Homework2-TEMPLATE.py by tools/build_homework2.py - edit the template
-# and re-run that script rather than editing this file by hand.
+# Originally GENERATED from Homework2-TEMPLATE.py by tools/build_homework2.py. The extra
+# credit was then added to THIS file directly (every block is marked "Extra credit"), so
+# re-running that script would overwrite it.
 # ===========================================================================
 
 # ---------------------------------------------------------------------------
@@ -18,6 +21,9 @@
 import torch
 import json
 import re
+import atexit  # extra credit (tone): atexit, io, sys are used to capture and restyle a turn's output
+import io
+import sys
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from rdkit import Chem, rdBase
 from rdkit.Chem import Descriptors, Crippen, Lipinski, QED, rdMolDescriptors
@@ -419,6 +425,242 @@ class ConversationMemory:
 
 memory = ConversationMemory()
 
+
+# ---------------------------------------------------------------------------
+# Extra credit (a): the eight required RDKit calls go through the MCP server
+# ---------------------------------------------------------------------------
+# Each router property key is also the name of an MCP tool on chem_mcp_server.py, so a
+# (SMILES, property) pair becomes one `mcp_tools.call(property_name, smiles=...)`. If the server
+# is not available, the same RDKit function from `property_tools` runs in-process instead, so
+# the required functionality never depends on MCP being up.
+def compute_property(property_name, smiles, property_tools):
+    """Return the RDKit value for one property, or None if the SMILES is invalid."""
+    if mcp_tools is not None and mcp_tools.available:
+        payload = mcp_tools.call(property_name, smiles=smiles)
+        if payload.get("ok"):
+            return payload["result"]["value"]
+        if payload.get("error") == "invalid_smiles":
+            return None
+        # Any other failure is the transport, not the molecule: fall back to in-process RDKit.
+    mol = Chem.MolFromSmiles(smiles)
+    return None if mol is None else property_tools[property_name][1](mol)
+
+
+# Start the server now rather than on first use, since every descriptor question needs it.
+if mcp_tools is not None and mcp_tools.start():
+    print(f"(RDKit tools connected over MCP: {len(mcp_tools.tools)} tools on the chemistry server.)")
+elif mcp_tools is not None:
+    print(f"(The MCP chemistry server is unavailable ({mcp_tools.error}); "
+          "computing the eight properties with RDKit in-process instead.)")
+
+
+# ---------------------------------------------------------------------------
+# Extra credit (b): mimic the user's tone
+# ---------------------------------------------------------------------------
+# The answer itself never changes with phrasing (same numbers, same sentences), as the
+# assignment requires. Tone only adds an opening line before it, and for answers a closing line
+# after it. Qwen writes the opening line in the user's style; the harness rejects it if it holds
+# anything factual (digits, SMILES characters) or parrots the user, and then uses a fixed line for
+# the detected tone instead. Neutral and terse messages get the plain answer, exactly as before.
+#
+# How it hooks in: ToneMatcher.begin() captures everything the turn prints, and finish() (called
+# at the top of the next loop iteration, so every `continue` path is covered) prints it wrapped.
+TONE_PROMPT = '''You write the opening line of a chemistry assistant's reply, in the SAME style as the user.
+Copy their slang, formality, capitalization and punctuation: a "yo lol" user gets slang, a
+"Would you kindly" user gets formal and polite, a "!!!!" user gets excitement, an annoyed user gets
+an apologetic, sympathetic line.
+Rules:
+- One line, at most 12 words.
+- No numbers, no SMILES strings, no chemistry facts or results. It is only a greeting or acknowledgement.
+- Never repeat the user's own words back to them.
+- If the situation says you cannot answer, the line should apologise in their style.
+Output only the line.'''
+
+TONE_EXAMPLES = [
+    ("Situation: answering their question\nUser message: yo whats the logp of CCO lol",
+     "yo! gotchu, here's the scoop lol"),
+    ("Situation: answering their question\nUser message: Would you kindly tell me the TPSA of CCO? Thank you.",
+     "Certainly, I would be delighted to help with that."),
+    ("Situation: answering their question\nUser message: OMG what is the MW of c1ccccc1!!!",
+     "OMG yes, let's do this!!!"),
+    ("Situation: answering their question\nUser message: ugh third time asking, just give me the logP of CCO",
+     "So sorry for the trouble, here it is."),
+    ("Situation: cannot answer it, or needs more information\nUser message: yo whats the boiling point of CCO",
+     "ah my bad dude, can't help with that one."),
+    ("Situation: cannot answer it, or needs more information\nUser message: Could you please tell me the melting point of aspirin?",
+     "I'm terribly sorry, but that is outside what I can do."),
+]
+
+SLANG = {"yo", "hey", "sup", "dude", "bro", "lol", "lmao", "gimme", "wanna", "gonna", "pls", "plz",
+         "thx", "ty", "u", "ur", "ya", "hiya", "yeah", "yep", "omg", "btw", "idk", "kinda", "tho",
+         "whats", "lmk", "fam", "ngl", "rn"}
+POLITE = re.compile(r"\bplease\b|\bkindly\b|\bcould you\b|\bwould you\b|\bwould it be\b|\bi'?d like\b|"
+                    r"\bi would like\b|\bthank|\bhappen to know\b|\bmay i\b|\bif you don'?t mind\b|"
+                    r"\bappreciate\b|\bgrateful\b|\bgood (morning|afternoon|evening)\b|\bdear\b")
+FRUSTRATED = re.compile(r"\bugh+\b|\bwtf\b|\bseriously\b|\bannoying\b|\bcome on\b|\bfrustrat|"
+                        r"\bwhy (won'?t|doesn'?t|can'?t)\b|\bdamn\b|\balready asked\b")
+CHEM_ACRONYMS = {"TPSA", "HBD", "HBA", "QED", "SMILES", "PSA", "MW", "LOGP", "RDKIT", "MCP"}
+
+INTROS = {
+    "excited": "Ooh, fun one!! Here you go:",
+    "casual": "Hey! Here's what I got:",
+    "polite": "Certainly! Here are the results you asked for:",
+    "frustrated": "Sorry for the hassle. Here are the numbers:",
+}
+OUTROS = {
+    "excited": "Hope that helps!!",
+    "casual": "lmk if u need anything else!",
+    "polite": "Happy to help. Please let me know if you would like anything else.",
+    "frustrated": "Let me know if anything still looks off.",
+}
+APOLOGIES = {
+    "excited": "Oops!!",
+    "casual": "hmm, my bad!",
+    "polite": "I'm very sorry about this.",
+    "frustrated": "Sorry about that.",
+}
+
+
+def _without_smiles(text):
+    """The user's text with SMILES-looking tokens removed, so 'CCO' doesn't read as shouting."""
+    for smiles in _smiles_in(text):
+        text = text.replace(smiles, " ")
+    return text
+
+
+def _smiles_in(text):
+    """SMILES in the user's text. Matches runs of SMILES-alphabet characters, so "CCO…….and" and
+    "c1ccccc1!!!" still yield their SMILES and the punctuation around them is left alone."""
+    found = []
+    for run in re.findall(r"[A-Za-z0-9@+\-\[\]()=#$/\\%]+", text):
+        with rdBase.BlockLogs():
+            if len(run) > 1 and Chem.MolFromSmiles(run) is not None:
+                found.append(run)
+    return sorted(found, key=len, reverse=True)  # longest first, so "CCO" can't split "CCOC"
+
+
+def detect_tone(text):
+    """One of excited / casual / polite / frustrated / terse / neutral, from surface signals."""
+    plain = _without_smiles(text)
+    lowered = plain.lower()
+    words = re.findall(r"[a-z']+", lowered)
+    shouted = [w for w in re.findall(r"\b[A-Z]{3,}\b", plain) if w not in CHEM_ACRONYMS]
+    if FRUSTRATED.search(lowered):
+        return "frustrated"
+    if plain.count("!") >= 2 or len(shouted) >= 2:
+        return "excited"
+    if SLANG & set(words):
+        return "casual"
+    if POLITE.search(lowered):
+        return "polite"
+    if len(words) <= 4 and "?" not in plain:
+        return "terse"
+    return "neutral"
+
+
+def writes_in_lowercase(text):
+    letters = re.sub(r"[^A-Za-z]", "", _without_smiles(text))
+    return len(letters) >= 8 and letters == letters.lower()
+
+
+HEDGES = re.compile(r"\bnot sure\b|\bunsure\b|\bno idea\b|\bdon'?t know\b|\bcan'?t\b|\bcannot\b|"
+                    r"\bsorry\b|\bunfortunately\b|\bmaybe\b|\bnot certain\b", re.IGNORECASE)
+
+
+def clean_opener(opener, user_text, answered=True):
+    """Accept the LLM's opening line only if it is short and contains no facts; else None.
+
+    On an answered turn it must not hedge either ("not sure about that part"), since the
+    answer below it is computed by RDKit and is not in doubt."""
+    if not isinstance(opener, str):
+        return None
+    opener = re.sub(r"<think>.*?</think>", "", opener, flags=re.S).strip()
+    opener = next((line for line in opener.splitlines() if line.strip()), "")
+    opener = opener.strip().strip("\"'“”").strip()
+    if not opener or len(opener) > 100 or len(opener.split()) > 14:
+        return None
+    if re.search(r"[0-9()\[\]=#@\\/{}<>]", opener):
+        return None
+    if answered and HEDGES.search(opener.replace("’", "'")):
+        return None
+    if any(smiles in opener for smiles in _smiles_in(user_text)):
+        return None
+    # It should answer the user, not parrot them: reject 3 words in a row copied from the prompt.
+    def trigrams(s):
+        w = re.findall(r"[a-z']+", s.lower())
+        return {tuple(w[i:i + 3]) for i in range(len(w) - 2)}
+    if trigrams(opener) & trigrams(user_text):
+        return None
+    if opener[-1] in ",;-—":  # "Good afternoon," reads oddly on its own line
+        opener = opener[:-1].rstrip() + "!"
+    return opener
+
+
+def write_opener(user_text, answered):
+    """Ask Qwen for a one-line opener in the user's style. Never raises; None on any failure."""
+    situation = "answering their question" if answered else "cannot answer it, or needs more information"
+    messages = [{"role": "system", "content": TONE_PROMPT}]
+    for example_in, example_out in TONE_EXAMPLES:
+        messages += [{"role": "user", "content": example_in},
+                     {"role": "assistant", "content": example_out}]
+    messages.append({"role": "user", "content": f"Situation: {situation}\nUser message: {user_text}"})
+    try:
+        text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
+                                             enable_thinking=False)
+        inputs = tokenizer(text, return_tensors="pt").to(device)
+        with torch.inference_mode():
+            output = model.generate(**inputs, max_new_tokens=40, do_sample=False,
+                                    temperature=None, top_p=None, top_k=None)
+        return clean_opener(tokenizer.decode(output[0, inputs.input_ids.shape[1]:],
+                                             skip_special_tokens=True), user_text, answered)
+    except Exception:
+        return None
+
+
+class ToneMatcher:
+    def __init__(self):
+        self._buffer = None
+        atexit.register(self._restore)
+
+    def begin(self, user_text):
+        """Start capturing this turn's output."""
+        self._user_text = user_text
+        self._answers_before = len(memory.history)
+        self._nicknames_before = len(memory.nicknames)
+        self._stdout, self._buffer = sys.stdout, io.StringIO()
+        sys.stdout = self._buffer
+
+    def _restore(self):
+        """Stop capturing and return what was captured (also used at exit if a turn crashed)."""
+        if self._buffer is None:
+            return ""
+        body, self._buffer = self._buffer.getvalue().rstrip("\n"), None
+        sys.stdout = self._stdout
+        return body
+
+    def finish(self):
+        """Print the captured turn, wrapped in lines that match the user's tone."""
+        if self._buffer is None:  # nothing captured: a session command, or the first prompt
+            return
+        body = self._restore()
+        if not body:
+            return
+        tone = detect_tone(self._user_text)
+        if tone in ("neutral", "terse"):
+            print(body)  # unchanged: a plain question gets a plain answer
+            return
+        answered = (len(memory.history) > self._answers_before
+                    or len(memory.nicknames) > self._nicknames_before)
+        opener = write_opener(self._user_text, answered)
+        intro = opener or (INTROS if answered else APOLOGIES)[tone]
+        outro = OUTROS[tone] if answered else ""
+        if writes_in_lowercase(self._user_text):
+            intro, outro = intro.lower(), outro.lower()
+        print("\n".join(part for part in (intro, body, outro) if part))
+
+
+tone = ToneMatcher()
+
 # ---------------------------------------------------------------------------
 # Load the tokenizer and model
 # ---------------------------------------------------------------------------
@@ -453,9 +695,12 @@ print(
     "type 'history', 'memory', or 'forget' at any time.\n"
     "I can also do drug-likeness (QED and the rule of 5), identity (formula, InChIKey, "
     "exact mass), the Bemis-Murcko scaffold, and Tanimoto similarity between two "
-    "molecules - those four come from a chemistry server I talk to over MCP."
+    "molecules. All of these, the eight properties included, come from an RDKit chemistry "
+    "server I talk to over MCP."
 )
 while True:
+    # Extra credit (tone): print the previous turn's captured reply, styled to the user's tone.
+    tone.finish()
     prompt = input("\nPrompt (type 'quit' to exit): ")
     if prompt.strip().lower() in {"quit", "exit"}:
         break
@@ -489,7 +734,10 @@ while True:
     # `inference_mode` disables gradient tracking -> faster and uses less
     # memory since we're only doing a forward pass, not training.
     with torch.inference_mode():
-        output = model.generate(**inputs, max_new_tokens=256)
+        # 1024, not 256: each (SMILES, property) pair costs ~20 tokens of JSON, so "all eight
+        # properties of A and B" ran past 256, was cut off mid-JSON, and was refused as unparseable.
+        # Generation stops at the end of the JSON, so short questions are no slower.
+        output = model.generate(**inputs, max_new_tokens=1024)
 
     # -----------------------------------------------------------------------
     # Decode and print just the newly generated text
@@ -499,6 +747,9 @@ while True:
     # print what the model actually wrote. `skip_special_tokens=True` strips
     # chat-template markers from the printed string.
     response = tokenizer.decode(output[0, inputs.input_ids.shape[1]:], skip_special_tokens=True)
+
+    # Extra credit (tone): capture this turn's output so tone.finish() can wrap it.
+    tone.begin(prompt)
 
     # -----------------------------------------------------------------------
     # Do your work to do the tool calls based on LLM response
@@ -621,11 +872,11 @@ while True:
             )
             continue
 
-        # convert smiles into rdkit molecule
-        # Chem.MolFromSmiles returns None if rdkit cannot parse the SMILES
-        mol = Chem.MolFromSmiles(smiles)
+        # Extra credit (a): the RDKit call goes through the MCP server (in-process fallback).
+        # compute_property returns None if RDKit cannot parse the SMILES.
+        result = compute_property(property_name, smiles, property_tools)
 
-        if mol is None:
+        if result is None:
             print(
                 f"'{smiles}' is not a valid SMILES string. "
                 "Please provide a valid SMILES string."
@@ -640,9 +891,7 @@ while True:
 
         turn_valid_smiles.append(smiles)
 
-        # calling appropriate rdkit tool
-        display_name, tool_function = property_tools[property_name]
-        result = tool_function(mol)
+        display_name = property_tools[property_name][0]
 
         if property_name == "molecular_weight":
             value_text = f"{result:.2f} g/mol"

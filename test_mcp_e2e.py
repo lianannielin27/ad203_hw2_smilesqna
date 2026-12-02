@@ -48,7 +48,21 @@ async def main():
         # --- handshake and registration ---------------------------------------------------
         check("server name", c.server_info.name, "chem-extras")
         tools = {t.name: t for t in (await c.list_tools()).tools}
-        check("tool names", sorted(tools), ["drug_likeness", "identity", "scaffold", "similarity"])
+        descriptor_tools = ["molecular_weight", "logp", "tpsa", "h_bond_donors", "h_bond_acceptors",
+                            "rotatable_bonds", "num_rings", "num_aromatic_rings"]
+        check("tool names", sorted(tools),
+              sorted(["drug_likeness", "identity", "scaffold", "similarity"] + descriptor_tools))
+        for name in descriptor_tools:
+            check(f"{name} required args", tools[name].input_schema["required"], ["smiles"])
+
+        # --- extra credit: the eight required descriptors, over the wire -------------------
+        want = {"molecular_weight": 180.159, "logp": 1.3101, "tpsa": 63.6, "h_bond_donors": 1,
+                "h_bond_acceptors": 3, "rotatable_bonds": 2, "num_rings": 1, "num_aromatic_rings": 1}
+        for name, value in want.items():
+            body = payload(await c.call_tool(name, {"smiles": ASPIRIN}))
+            check(f"aspirin {name} over MCP", body["result"]["value"], value, tol=0.001)
+        bad = payload(await c.call_tool("logp", {"smiles": "C1CC"}))
+        check("descriptor tool rejects an invalid SMILES", bad.get("error"), "invalid_smiles")
         for name in ("drug_likeness", "identity", "scaffold"):
             check(f"{name} required args", tools[name].input_schema["required"], ["smiles"])
         check("similarity required args", tools["similarity"].input_schema["required"],

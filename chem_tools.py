@@ -6,21 +6,22 @@ logic can be tested on its own; `chem_mcp_server.py` exposes these same function
 Every function takes SMILES and returns a plain dict, so the agent layer can format the reply
 however it likes and the MCP layer can serialize it without conversion.
 
-Deliberately NOT here: the eight required descriptors (molecular weight, logP, TPSA, H-bond donors,
-H-bond acceptors, rotatable bonds, rings, aromatic rings). Those are the assignment's required
-functionality and live in the main agent. The assignment asks for features "beyond the RDKit library
-ones that are required", so this module only adds what the eight do not cover.
+Extra credit (MCP for the required RDKit calls): the eight required descriptors are also here, at
+the bottom of the file, so that chem_mcp_server.py can serve them over MCP as well. They use exactly
+the same RDKit calls as `property_tools` in Homework2.py, which stays in place as the agent's
+in-process fallback if the MCP server cannot start.
 """
 from __future__ import annotations
 
 from rdkit import Chem, RDLogger
-from rdkit.Chem import AllChem, DataStructs, Descriptors, Lipinski, QED, rdMolDescriptors
+from rdkit.Chem import AllChem, Crippen, DataStructs, Descriptors, Lipinski, QED, rdMolDescriptors
 from rdkit.Chem.Scaffolds import MurckoScaffold
 
 # RDKit prints parse failures to stderr; we surface them ourselves instead.
 RDLogger.DisableLog("rdApp.*")
 
-__all__ = ["parse", "drug_likeness", "identity", "scaffold", "similarity", "TOOL_SPECS"]
+__all__ = ["parse", "drug_likeness", "identity", "scaffold", "similarity", "TOOL_SPECS",
+           "DESCRIPTORS", "descriptor"]
 
 
 class InvalidSmiles(ValueError):
@@ -148,3 +149,49 @@ TOOL_SPECS = {
     "scaffold": "Bemis-Murcko scaffold: the ring system with side chains removed",
     "similarity": "Tanimoto similarity between two molecules on Morgan fingerprints",
 }
+
+
+# --- extra credit: the eight required descriptors, for the MCP server --------------------
+# Keys are the router's property keys, so the agent can use a router key directly as the MCP tool
+# name. The RDKit calls are the same ones Homework2.py's `property_tools` uses.
+DESCRIPTORS = {
+    "molecular_weight": Descriptors.MolWt,
+    "logp": Crippen.MolLogP,
+    "tpsa": rdMolDescriptors.CalcTPSA,
+    "h_bond_donors": Lipinski.NumHDonors,
+    "h_bond_acceptors": Lipinski.NumHAcceptors,
+    "rotatable_bonds": Lipinski.NumRotatableBonds,
+    "num_rings": Lipinski.RingCount,
+    "num_aromatic_rings": Lipinski.NumAromaticRings,
+}
+
+
+def descriptor(name: str, smiles: str) -> dict:
+    """Compute one of the eight required descriptors. Raises InvalidSmiles for a bad SMILES.
+
+    The value is returned unrounded; the agent formats it, exactly as it does in-process.
+    """
+    return {"smiles": smiles.strip(), "property": name, "value": DESCRIPTORS[name](parse(smiles))}
+
+
+# --- extra credit: the eight required descriptors, for the MCP server --------------------
+# Keys are the router's property keys, so the agent can use a router key directly as the MCP tool
+# name. The RDKit calls are the same ones Homework2.py's `property_tools` uses.
+DESCRIPTORS = {
+    "molecular_weight": Descriptors.MolWt,
+    "logp": Crippen.MolLogP,
+    "tpsa": rdMolDescriptors.CalcTPSA,
+    "h_bond_donors": Lipinski.NumHDonors,
+    "h_bond_acceptors": Lipinski.NumHAcceptors,
+    "rotatable_bonds": Lipinski.NumRotatableBonds,
+    "num_rings": Lipinski.RingCount,
+    "num_aromatic_rings": Lipinski.NumAromaticRings,
+}
+
+
+def descriptor(name: str, smiles: str) -> dict:
+    """Compute one of the eight required descriptors. Raises InvalidSmiles for a bad SMILES.
+
+    The value is returned unrounded; the agent formats it, exactly as it does in-process.
+    """
+    return {"smiles": smiles.strip(), "property": name, "value": DESCRIPTORS[name](parse(smiles))}

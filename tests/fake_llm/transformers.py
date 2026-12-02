@@ -11,11 +11,18 @@ PYTHONPATH. It must never be importable from the repository root, where it would
 `transformers` for the real app.
 
 The canned replies are passed in as a JSON list in FAKE_LLM_RESPONSES and returned one per turn.
+
+Extra credit (tone): the app makes a second, separate generation for a tone-matched opening line.
+Those calls are recognised by their system prompt and answered from FAKE_LLM_OPENERS (a JSON list,
+default empty, in which case "" is returned and the app uses its fixed line), so they never consume
+a routing reply.
 """
 import json
 import os
 
 _QUEUE = list(json.loads(os.environ.get("FAKE_LLM_RESPONSES", "[]")))
+_OPENERS = list(json.loads(os.environ.get("FAKE_LLM_OPENERS", "[]")))
+_OPENER_PROMPT_START = "You write the opening line"
 
 
 class _Ids:
@@ -49,6 +56,7 @@ class _Generated:
 
 class _Tokenizer:
     def apply_chat_template(self, messages, **kwargs):
+        self._opener_call = messages[0]["content"].startswith(_OPENER_PROMPT_START)
         # Returned so a test could assert on the prompt; the stub itself ignores it.
         return json.dumps(messages)
 
@@ -58,6 +66,8 @@ class _Tokenizer:
         return inputs
 
     def decode(self, tokens, skip_special_tokens=True, **kwargs):
+        if getattr(self, "_opener_call", False):
+            return _OPENERS.pop(0) if _OPENERS else ""
         if not _QUEUE:
             raise AssertionError(
                 "the app asked the model for more turns than the test supplied canned replies for"

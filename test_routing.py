@@ -355,6 +355,188 @@ expect("without the client module the eight still answer", crippled_out,
 expect("without the client module a tool request is explained, not ignored", crippled_out,
        "aren't loaded")
 
+# ===========================================================================================
+# 8. Extra credit (a): the eight required descriptors go over MCP.
+# ===========================================================================================
+def run_in_copy(edit, turns):
+    """Run the app in a throwaway copy of the repo after `edit(copy_dir)` has changed it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "repo"
+        shutil.copytree(HERE, copy, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        edit(copy)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join([str(copy / "tests" / "fake_llm"), str(copy)])
+        env["FAKE_LLM_RESPONSES"] = json.dumps([reply for _, reply in turns])
+        done = subprocess.run(
+            [sys.executable, str(copy / "Homework2.py")],
+            input="".join(f"{p}\n" for p, _ in turns) + "quit\n",
+            env=env, cwd=str(copy), capture_output=True, text=True, timeout=300)
+        return done.stdout + done.stderr
+
+
+MW_CCO = ("molecular weight of CCO", router(queries=[{"smiles": "CCO", "property": "molecular_weight"}]))
+
+out = run_session([MW_CCO])
+expect("the MCP server is connected at launch with all 12 tools", out,
+       "RDKit tools connected over MCP: 12 tools", "Molecular weight of CCO: 46.07 g/mol")
+
+
+# Proof the value really comes from the server: sabotage the SERVER's molecular weight only.
+# If Homework2.py were still computing it in-process, the answer would stay 46.07.
+def sabotage_server(copy):
+    path = copy / "chem_tools.py"
+    path.write_text(path.read_text().replace('"molecular_weight": Descriptors.MolWt,',
+                                             '"molecular_weight": lambda m: 999.0,'))
+
+
+out = run_in_copy(sabotage_server, [MW_CCO])
+expect("the required descriptors are computed by the MCP server", out,
+       "Molecular weight of CCO: 999.00 g/mol")
+
+# Without the server script, the eight fall back to in-process RDKit with the same answer.
+out = run_in_copy(lambda copy: (copy / "chem_mcp_server.py").unlink(), [
+    MW_CCO,
+    ("logP of C1CC", router(queries=[{"smiles": "C1CC", "property": "logp"}])),
+])
+expect("without the MCP server the eight fall back to in-process RDKit", out,
+       "computing the eight properties with RDKit in-process instead",
+       "Molecular weight of CCO: 46.07 g/mol", "'C1CC' is not a valid SMILES string.",
+       absent=["Traceback"])
+
+# An invalid SMILES rejected BY THE SERVER still gives the original message.
+out = run_session([("logP of C1CC", router(queries=[{"smiles": "C1CC", "property": "logp"}]))])
+expect("an invalid SMILES over MCP gives the original message", out,
+       "'C1CC' is not a valid SMILES string. Please provide a valid SMILES string.")
+
+# All eight over MCP give the same values as in-process RDKit.
+PROPS = ["molecular_weight", "logp", "tpsa", "h_bond_donors", "h_bond_acceptors",
+         "rotatable_bonds", "num_rings", "num_aromatic_rings"]
+all_eight = [("all of " + ASPIRIN, router(queries=[{"smiles": ASPIRIN, "property": p} for p in PROPS]))]
+out = run_session(all_eight)
+expect("all eight descriptors over MCP", out,
+       "Molecular weight of CC(=O)Oc1ccccc1C(=O)O: 180.16 g/mol", "LogP of CC(=O)Oc1ccccc1C(=O)O: 1.31",
+       "TPSA of CC(=O)Oc1ccccc1C(=O)O: 63.60 Å²", "Hydrogen bond donors of CC(=O)Oc1ccccc1C(=O)O: 1",
+       "Hydrogen bond acceptors of CC(=O)Oc1ccccc1C(=O)O: 3", "Rotatable bonds of CC(=O)Oc1ccccc1C(=O)O: 2",
+       "Number of rings of CC(=O)Oc1ccccc1C(=O)O: 1", "Number of aromatic rings of CC(=O)Oc1ccccc1C(=O)O: 1")
+fallback = run_in_copy(lambda copy: (copy / "chem_mcp_server.py").unlink(), all_eight)
+mcp_lines = [l for l in out.splitlines() if " of CC(=O)Oc1ccccc1C(=O)O: " in l]
+fallback_lines = [l for l in fallback.splitlines() if " of CC(=O)Oc1ccccc1C(=O)O: " in l]
+(PASS if mcp_lines == fallback_lines and len(mcp_lines) == 8 else FAIL).append(
+    f"MCP and in-process answers are identical for all eight: {len(mcp_lines)} lines compared")
+
+
+# ===========================================================================================
+# 9. Extra credit (b): tone matching. The answer body must never change; only the lines around it.
+# ===========================================================================================
+def run_with_openers(turns, openers):
+    old = os.environ.get("FAKE_LLM_OPENERS")
+    os.environ["FAKE_LLM_OPENERS"] = json.dumps(openers)
+    try:
+        return run_session(turns)
+    finally:
+        if old is None:
+            del os.environ["FAKE_LLM_OPENERS"]
+        else:
+            os.environ["FAKE_LLM_OPENERS"] = old
+
+
+RINGS = router(queries=[{"smiles": "c1ccc2ccccc2c1", "property": "num_rings"}])
+
+out = run_with_openers([("yo bro how many rings does c1ccc2ccccc2c1 got lol", RINGS)],
+                       ["yo dude, gotchu on this one lol"])
+expect("casual user: LLM opener + casual closer, body unchanged", out,
+       "yo dude, gotchu on this one lol\nNumber of rings of c1ccc2ccccc2c1: 2\nlmk if u need anything else!")
+
+out = run_with_openers([("yo bro how many rings does c1ccc2ccccc2c1 got lol", RINGS)],
+                       ["yo, it has 2 rings lol"])
+expect("an opener containing a number is rejected for the fixed casual line", out,
+       "hey! here's what i got:\nNumber of rings of c1ccc2ccccc2c1: 2", absent=["it has 2 rings"])
+
+out = run_with_openers([("yo bro how many rings does c1ccc2ccccc2c1 got lol", RINGS)],
+                       ["how many rings does it have"])
+expect("an opener that parrots the user is rejected", out,
+       "hey! here's what i got:", absent=["how many rings does it have"])
+
+out = run_with_openers([("yo bro how many rings does c1ccc2ccccc2c1 got lol", RINGS)],
+                       ["sure c1ccc2ccccc2c1 coming up"])
+expect("an opener containing the user's SMILES is rejected", out,
+       "hey! here's what i got:", absent=["sure c1ccc2ccccc2c1 coming up"])
+
+# Seen with the real model on the assignment's 4th example: an opener that casts doubt on the answer.
+out = run_with_openers([("yo bro how many rings does c1ccc2ccccc2c1 got lol", RINGS)],
+                       ["here you go, but i’m not sure about the rings part!!!"])
+expect("an opener that hedges about a computed answer is rejected", out,
+       "hey! here's what i got:", absent=["not sure"])
+
+out = run_with_openers([("Good afternoon. I would be most grateful if you could provide the TPSA of "
+                         "CC(=O)Nc1ccc(O)cc1.",
+                         router(queries=[{"smiles": "CC(=O)Nc1ccc(O)cc1", "property": "tpsa"}]))],
+                       ["Good afternoon, it would be my pleasure to assist you."])
+expect("polite user: polite opener and closer", out,
+       "Good afternoon, it would be my pleasure to assist you.\nTPSA of CC(=O)Nc1ccc(O)cc1: 49.33 Å²\n"
+       "Happy to help. Please let me know if you would like anything else.")
+
+out = run_with_openers([("OMG what is the logP of c1ccccc1!!!",
+                         router(queries=[{"smiles": "c1ccccc1", "property": "logp"}]))], [])
+expect("excited user, no LLM opener: fixed excited lines", out,
+       "Ooh, fun one!! Here you go:\nLogP of c1ccccc1: 1.69\nHope that helps!!")
+
+out = run_with_openers([("ugh seriously, just the MW of CCO already",
+                         router(queries=[{"smiles": "CCO", "property": "molecular_weight"}]))], [])
+expect("frustrated user gets an apologetic wrapper", out,
+       "Sorry for the hassle. Here are the numbers:\nMolecular weight of CCO: 46.07 g/mol\n"
+       "Let me know if anything still looks off.")
+
+out = run_with_openers([("yo whats the boiling point of CCO lol", router(off_topic=True))],
+                       ["ah my bad bro, that's not my thing"])
+expect("casual refusal: apology in their style, refusal text unchanged, no closer", out,
+       "ah my bad bro, that's not my thing\nI can only answer questions about molecular weight",
+       absent=["lmk if u need anything else!"])
+
+out = run_with_openers([("Could you please tell me the melting point of aspirin?", router(off_topic=True))], [])
+expect("polite refusal falls back to a polite apology", out,
+       "I'm very sorry about this.\nI can only answer questions about")
+
+out = run_with_openers([("hey whats the mw lol", router(no_smiles=True))], [])
+expect("missing SMILES keeps its message under a casual apology", out,
+       "hmm, my bad!\nPlease provide a valid SMILES string.")
+
+# The four example prompts from the assignment: whatever the wrapper, the answer is identical.
+EXAMPLE = router(queries=[{"smiles": "CCO", "property": "molecular_weight"},
+                          {"smiles": "c1ccccc1", "property": "logp"}])
+BODY = "Molecular weight of CCO: 46.07 g/mol\nLogP of c1ccccc1: 1.69"
+for text in ["Calculate the molecular weight of CCO and logP of c1ccccc1.",
+             "Do you happen to know the molecular weight of CCO and the logP of c1ccccc1?",
+             "Please, tell me: mol. weight of CCO. Also, I'd like to know the lipophilicity of c1ccccc1.",
+             "what is molecular wght of CCO………………….and lphilicity of::: c1ccccc1??????!!!!!!!"]:
+    out = run_with_openers([(text, EXAMPLE)], [])
+    expect(f"assignment example keeps the identical answer body: {text[:40]}", out, BODY)
+
+# Seen with the real model: "CCO………….and" is one whitespace token, which once hid the SMILES and
+# made this all-lowercase writer look mixed-case, so the wrapper was not lowercased.
+out = run_with_openers([("what is molecular wght of CCO………………….and lphilicity of::: c1ccccc1??????!!!!!!!",
+                         EXAMPLE)], [])
+expect("an all-lowercase writer gets lowercase wrapping despite glued-on SMILES", out,
+       "ooh, fun one!! here you go:\n" + BODY + "\nhope that helps!!")
+
+# Neutral and terse prompts are untouched: no opener call, no extra lines.
+out = run_with_openers([("What is the molecular weight of CCO?",
+                         router(queries=[{"smiles": "CCO", "property": "molecular_weight"}]))],
+                       ["THIS OPENER MUST NOT APPEAR"])
+expect("neutral prompt gets the plain answer only", out,
+       "): Molecular weight of CCO: 46.07 g/mol\n", absent=["THIS OPENER MUST NOT APPEAR"])
+
+# Tone wrapping composes with memory and the MCP tools, and with session commands.
+out = run_with_openers([
+    ("yo whats the logp of CCO lol", router(queries=[{"smiles": "CCO", "property": "logp"}])),
+    ("yo how about for CCN lol", router(queries=[{"smiles": "CCN", "property": "logp"}])),
+    ("yo is CC(=O)Oc1ccccc1C(=O)O druglike lol", router(extras=[{"tool": "drug_likeness", "smiles": ASPIRIN}])),
+    ("history", router()),  # last: a session command never consumes its canned reply
+], [])
+expect("tone composes with memory, history and the MCP extras", out,
+       "LogP of CCO: -0.00", "Everything I've calculated this session", "LogP of CCN: -0.03",
+       "Drug-likeness of", "lmk if u need anything else!", absent=["Traceback"])
+
 print(f"{len(PASS)} passed, {len(FAIL)} failed\n")
 for line in PASS:
     print("  ok    " + line)

@@ -80,6 +80,27 @@ for bad, label in [("not_a_smiles", "nonsense"), ("c1ccccc", "unclosed ring"),
         check_true(f"invalid SMILES rejected with a reason ({label})",
                    len(str(exc)) > 20, str(exc)[:70])
 
+# --- extra credit: the eight required descriptors, served over MCP ------------------------
+# Must equal the in-process RDKit calls that Homework2.py's property_tools uses.
+from rdkit import Chem
+from rdkit.Chem import Crippen, Descriptors, Lipinski, rdMolDescriptors
+from chem_tools import DESCRIPTORS, descriptor
+
+reference = {"molecular_weight": Descriptors.MolWt, "logp": Crippen.MolLogP,
+             "tpsa": rdMolDescriptors.CalcTPSA, "h_bond_donors": Lipinski.NumHDonors,
+             "h_bond_acceptors": Lipinski.NumHAcceptors, "rotatable_bonds": Lipinski.NumRotatableBonds,
+             "num_rings": Lipinski.RingCount, "num_aromatic_rings": Lipinski.NumAromaticRings}
+check("all eight descriptors present", sorted(DESCRIPTORS), sorted(reference))
+for smi in ["CCO", "c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O", "CN1C=NC2=C1C(=O)N(C(=O)N2C)C"]:
+    for name, fn in reference.items():
+        check(f"{name} of {smi} matches in-process RDKit", descriptor(name, smi)["value"],
+              fn(Chem.MolFromSmiles(smi)))
+try:
+    descriptor("logp", "C1CC")
+    FAIL.append("descriptor accepted an invalid SMILES")
+except InvalidSmiles:
+    PASS.append("descriptor rejects an invalid SMILES")
+
 print(f"{len(PASS)} passed, {len(FAIL)} failed\n")
 for line in PASS:
     print("  ok   ", line)

@@ -90,5 +90,59 @@ def similarity(smiles_a: str, smiles_b: str) -> dict:
     return _or_error(chem_tools.similarity, smiles_a, smiles_b)
 
 
+# ---------------------------------------------------------------------------------------
+# Extra credit: the eight required RDKit descriptors, served over MCP too. Each tool name is
+# the router's property key, so Homework2.py calls `mcp_tools.call(property_name, smiles=...)`.
+# Each returns {"ok": True, "result": {"smiles", "property", "value"}}, or the same
+# invalid_smiles error as the tools above.
+# ---------------------------------------------------------------------------------------
+@mcp.tool()
+def molecular_weight(smiles: str) -> dict:
+    """Average molecular weight in g/mol (RDKit Descriptors.MolWt)."""
+    return _or_error(chem_tools.descriptor, "molecular_weight", smiles)
+
+
+@mcp.tool()
+def logp(smiles: str) -> dict:
+    """Wildman-Crippen logP, a measure of lipophilicity / hydrophobicity (RDKit Crippen.MolLogP)."""
+    return _or_error(chem_tools.descriptor, "logp", smiles)
+
+
+@mcp.tool()
+def tpsa(smiles: str) -> dict:
+    """Topological polar surface area in square angstroms (RDKit rdMolDescriptors.CalcTPSA)."""
+    return _or_error(chem_tools.descriptor, "tpsa", smiles)
+
+
+@mcp.tool()
+def h_bond_donors(smiles: str) -> dict:
+    """Number of hydrogen bond donors (RDKit Lipinski.NumHDonors)."""
+    return _or_error(chem_tools.descriptor, "h_bond_donors", smiles)
+
+
+@mcp.tool()
+def h_bond_acceptors(smiles: str) -> dict:
+    """Number of hydrogen bond acceptors (RDKit Lipinski.NumHAcceptors)."""
+    return _or_error(chem_tools.descriptor, "h_bond_acceptors", smiles)
+
+
+@mcp.tool()
+def rotatable_bonds(smiles: str) -> dict:
+    """Number of rotatable bonds (RDKit Lipinski.NumRotatableBonds)."""
+    return _or_error(chem_tools.descriptor, "rotatable_bonds", smiles)
+
+
+@mcp.tool()
+def num_rings(smiles: str) -> dict:
+    """Total number of rings (RDKit Lipinski.RingCount)."""
+    return _or_error(chem_tools.descriptor, "num_rings", smiles)
+
+
+@mcp.tool()
+def num_aromatic_rings(smiles: str) -> dict:
+    """Number of aromatic rings (RDKit Lipinski.NumAromaticRings)."""
+    return _or_error(chem_tools.descriptor, "num_aromatic_rings", smiles)
+
+
 if __name__ == "__main__":
     mcp.run()
