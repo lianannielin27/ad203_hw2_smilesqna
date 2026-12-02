@@ -1,6 +1,6 @@
 # Chemical Information Chatbot Agent
 
-AD203 Homework 2, Group 2
+AD203 Homework 2
 
 ## Group Members
 
